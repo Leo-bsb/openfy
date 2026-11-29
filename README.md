@@ -297,13 +297,13 @@ Android compartilham playlists, itens, curtidas e eventos de escuta via Supabase
 Instaladores (usuário atual, sem admin):
 
 ```
-dist\Openfy-0.7.4.exe
-dist\Openfy-0.7.4.msi
-dist\Openfy-Android-0.11.5.apk
+dist\Openfy-0.7.5.exe
+dist\Openfy-0.7.5.msi
+dist\Openfy-Android-0.11.6.apk
 ```
 
 Páginas (GitHub Pages): https://leo-bsb.github.io/openfy/
-APK Android: https://leo-bsb.github.io/openfy/downloads/Openfy-Android-0.11.5.apk
+APK Android: https://leo-bsb.github.io/openfy/downloads/Openfy-Android-0.11.6.apk
 Manifesto de atualização do Android: https://leo-bsb.github.io/openfy/update-android.json
 Manifesto de atualização do desktop: https://leo-bsb.github.io/openfy/update-desktop.json
 Recuperação de senha: https://leo-bsb.github.io/openfy/recover.html (botão em Ajustes → Conta)
@@ -313,8 +313,8 @@ https://leo-bsb.github.io/openfy/oauth/google.html ·
 Privacidade/termos: seções `#privacidade` e `#termos` da página inicial
 
 Desenvolvimento: https://github.com/Leo-bsb/openfy/releases  
-Desktop 0.7.4 (última release publicada): https://github.com/Leo-bsb/openfy/releases/tag/v0.7.4
-Android 0.11.5 (APK no Pages): https://leo-bsb.github.io/openfy/downloads/Openfy-Android-0.11.5.apk
+Desktop 0.7.5 (última release publicada): https://github.com/Leo-bsb/openfy/releases/tag/v0.7.5
+Android 0.11.6 (APK no Pages): https://leo-bsb.github.io/openfy/downloads/Openfy-Android-0.11.6.apk
 
 Versão portátil: a pasta `build\compose\binaries\main\app\Openfy\` inteira,
 executando `Openfy.exe`. Os instaladores em `dist\` são cópias dos artefatos
@@ -334,8 +334,8 @@ $env:JAVA_HOME="D:\scripts\openfy\.tools\jdk21"
 Saídas:
 
 - `build\compose\binaries\main\app\Openfy\Openfy.exe`
-- `build\compose\binaries\main\exe\Openfy-0.7.4.exe`
-- `build\compose\binaries\main\msi\Openfy-0.7.4.msi`
+- `build\compose\binaries\main\exe\Openfy-0.7.5.exe`
+- `build\compose\binaries\main\msi\Openfy-0.7.5.msi`
 
 Rodar em desenvolvimento:
 

@@ -10,7 +10,7 @@ plugins {
 }
 
 group = "com.openfy"
-version = "0.7.4"
+version = "0.7.5"
 
 // Configuração local (fora do Git): vira um recurso no jar para o OAuth do Spotify.
 val localConfig = Properties().apply {
@@ -162,7 +162,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Openfy"
-            packageVersion = "0.7.4"
+            packageVersion = "0.7.5"
             description = "Tocador pessoal de musica"
             vendor = "openfy"
             modules("java.sql", "java.naming", "jdk.unsupported", "java.net.http", "java.management", "jdk.httpserver")
