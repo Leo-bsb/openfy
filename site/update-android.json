@@ -1,7 +1,7 @@
 {
-  "version": "0.11.5",
-  "url": "https://leo-bsb.github.io/openfy/downloads/Openfy-Android-0.11.5.apk",
+  "version": "0.11.6",
+  "url": "https://leo-bsb.github.io/openfy/downloads/Openfy-Android-0.11.6.apk",
   "size": 18629316,
-  "sha256": "4a210b86a1f29ab554a160854d849f69373f4c0d4cb58c3b84cdc3752f4496c3",
-  "notes": "OAuth Spotify (PKCE) no celular: conecte em Ajustes e importe playlists da sua conta sem o teto de faixas. Playlists publicas de outras pessoas continuam ate 500."
+  "sha256": "292040fc0ed4f21102b037a6e88e57f3c092d17064b7ca6a7a86e76962e75f33",
+  "notes": "Troca de faixa quase instantanea (URL pre-carregada e buffer curto), Back nao para mais a musica e pausas por foco de audio/buffer foram corrigidas."
 }
