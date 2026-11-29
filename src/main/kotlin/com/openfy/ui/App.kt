@@ -6213,6 +6213,7 @@ private fun NowPlayingBar(c: AppController, queueOpen: Boolean, onQueue: () -> U
     val track by c.player.current.collectAsState()
     val playing by c.player.playing.collectAsState()
     val busy by c.player.busy.collectAsState()
+    val buffering by c.player.buffering.collectAsState()
     val position by c.player.position.collectAsState()
     val duration by c.player.duration.collectAsState()
     val volume by c.player.volume.collectAsState()
@@ -6255,11 +6256,12 @@ private fun NowPlayingBar(c: AppController, queueOpen: Boolean, onQueue: () -> U
                 Text(
                     when {
                         busy -> "Carregando..."
+                        buffering -> "Carregando buffer..."
                         radioActive && radioLoading -> "Rádio • carregando mais..."
                         radioActive -> "Rádio • ${track?.artist ?: "YouTube Music"}"
                         else -> track?.artist ?: "Escolha uma faixa"
                     },
-                    color = if (busy || radioActive) Tokens.accent else Tokens.textLow,
+                    color = if (busy || buffering || radioActive) Tokens.accent else Tokens.textLow,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -6551,6 +6553,7 @@ private fun NowPlayingScreen(c: AppController) {
     val track by c.player.current.collectAsState()
     val playing by c.player.playing.collectAsState()
     val busy by c.player.busy.collectAsState()
+    val buffering by c.player.buffering.collectAsState()
     val position by c.player.position.collectAsState()
     val duration by c.player.duration.collectAsState()
     val volume by c.player.volume.collectAsState()
@@ -6667,9 +6670,9 @@ private fun NowPlayingScreen(c: AppController) {
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            track?.artist ?: "",
+                            if (buffering) "Carregando buffer…" else track?.artist ?: "",
                             fontSize = 15.sp,
-                            color = Tokens.textLow,
+                            color = if (buffering) Tokens.accent else Tokens.textLow,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -6691,9 +6694,9 @@ private fun NowPlayingScreen(c: AppController) {
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        track?.artist ?: "",
+                        if (buffering) "Carregando buffer…" else track?.artist ?: "",
                         fontSize = 14.sp,
-                        color = Tokens.textLow,
+                        color = if (buffering) Tokens.accent else Tokens.textLow,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

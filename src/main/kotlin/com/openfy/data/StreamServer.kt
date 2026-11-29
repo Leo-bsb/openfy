@@ -37,7 +37,33 @@ class StreamServer(
 
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
 
+    /** Ids com extracao ja em andamento (evita disparar a mesma resolucao duas vezes). */
+    private val prefetching = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     val port: Int get() = server.address.port
+
+    /**
+     * Aquece a URL de uma faixa em segundo plano. Sem isso o mpv so descobre a
+     * URL quando pede o stream, e a extracao (1-3s) vira silencio ao trocar de
+     * faixa. Como o YouTubeEngine guarda a URL por 1h, o GET seguinte responde
+     * imediatamente.
+     */
+    fun prefetch(videoId: String) {
+        if (videoId.isBlank()) return
+        if (!prefetching.add(videoId)) return
+        Thread.ofVirtual().name("openfy-prefetch").start {
+            try {
+                val started = System.nanoTime()
+                val media = runCatching { resolve(videoId) }.getOrNull()
+                val elapsed = (System.nanoTime() - started) / 1_000_000
+                com.openfy.core.Log.write(
+                    "stream: prefetch $videoId -> ${media?.let { it::class.simpleName } ?: "sem midia"} em ${elapsed}ms"
+                )
+            } finally {
+                prefetching.remove(videoId)
+            }
+        }
+    }
 
     init {
         // Um player mantem uma conexao aberta por faixa e o mpv costuma abrir

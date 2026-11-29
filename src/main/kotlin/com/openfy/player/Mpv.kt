@@ -42,6 +42,9 @@ class Mpv(
         data class Started(val duration: Double) : Event
         data class Volume(val value: Int) : Event
         data class Failed(val reason: String) : Event
+
+        /** Cache vazio: o mpv pausa a saida, mas nao e pausa do usuario. */
+        data class Buffering(val active: Boolean) : Event
         data object Closed : Event
     }
 
@@ -63,6 +66,8 @@ class Mpv(
     @Volatile private var closed = false
     @Volatile private var connecting = false
     @Volatile private var lastDuration = 0.0
+    /** Ultima cadeia de filtros enviada; evita reconstruir o `af` sem mudanca. */
+    @Volatile private var lastFilters: String? = null
     private val pipePath = "\\\\.\\pipe\\openfy-mpv-${ProcessHandle.current().pid()}$suffix"
 
     /**
@@ -76,6 +81,7 @@ class Mpv(
             return
         }
         closed = false
+        lastFilters = null
         val stderrLog = logFile?.let {
             it.resolveSibling(it.fileName.toString().removeSuffix(".log") + "-stderr.log")
         }
@@ -207,6 +213,9 @@ class Mpv(
         writeLine(channel, """{"command":["observe_property",2,"duration"]}""")
         writeLine(channel, """{"command":["observe_property",3,"pause"]}""")
         writeLine(channel, """{"command":["observe_property",4,"volume"]}""")
+        // Rebuffer por cache nao e pausa do usuario; sem isso a musica "para"
+        // sem o app ter como explicar ou mostrar buffering.
+        writeLine(channel, """{"command":["observe_property",5,"paused-for-cache"]}""")
     }
 
     private fun readLoop(channel: FileChannel) {
@@ -270,6 +279,7 @@ class Mpv(
                     }
                     "pause" -> events.tryEmit(Event.Paused(data.bool() ?: false))
                     "volume" -> events.tryEmit(Event.Volume(data.number()?.toInt() ?: 0))
+                    "paused-for-cache" -> events.tryEmit(Event.Buffering(data.bool() ?: false))
                 }
             }
             // "stop" tambem chega ao trocar de faixa; so "eof" significa fim real.
@@ -306,6 +316,11 @@ class Mpv(
     /** Aplica uma cadeia de filtros FFmpeg (equalizador e/ou corte de graves). */
     fun setAudioFilters(filters: List<String>) {
         val chain = filters.filter { it.isNotBlank() }.joinToString(",")
+        // Reconstruir o `af` no meio da reproducao da um micro-corte no audio.
+        // O sync de ajustes e o DJ reaplicam a mesma cadeia varias vezes; so
+        // envia quando realmente muda.
+        if (chain == lastFilters) return
+        lastFilters = chain
         if (chain.isEmpty()) {
             send("""{"command":["set_property","af",""]}""")
             return

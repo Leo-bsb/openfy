@@ -10,6 +10,8 @@ import androidx.compose.animation.core.tween
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
+import android.app.Activity
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -201,6 +203,13 @@ import kotlin.math.roundToInt
 @Composable
 fun OpenfyApp(viewModel: AuthViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    // Sair pelo Back finalizaria a Activity e o ViewModel liberaria os players
+    // no onCleared, parando a musica e a notificacao. Com audio no ar, esconde
+    // a tarefa (como um player de verdade) em vez de fechar tudo.
+    BackHandler(enabled = state.playing) {
+        context.findActivity()?.moveTaskToBack(true)
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -6734,4 +6743,14 @@ private fun PasswordResetDialog(
             }
         },
     )
+}
+
+/** Desembrulha o Context do Compose ate a Activity que hospeda a tela. */
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
 }

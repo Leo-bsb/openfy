@@ -21,6 +21,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -324,14 +325,38 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     private val standbyPlayer: ExoPlayer get() = if (activePlayer === playerA) playerB else playerA
 
     private fun createPlayer(): ExoPlayer {
+        // O padrao do ExoPlayer espera 2,5s de buffer antes de comecar (e 5s
+        // depois de um rebuffer). Para musica isso parece "o botao nao
+        // respondeu"; 800ms ja da partida segura e o resto continua enchendo
+        // em segundo plano.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                FAST_MIN_BUFFER_MS,
+                FAST_MAX_BUFFER_MS,
+                FAST_BUFFER_FOR_PLAYBACK_MS,
+                FAST_BUFFER_AFTER_REBUFFER_MS,
+            )
+            .build()
         val p = ExoPlayer.Builder(getApplication())
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setLoadControl(loadControl)
             .build()
         p.setAudioAttributes(audioAttributes, false)
         p.setHandleAudioBecomingNoisy(true)
         p.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 equalizer.attach(p, audioSessionId)
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (p === activePlayer && !playWhenReady &&
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+                ) {
+                    com.openfy.core.Log.write(
+                        "player: pausado pelo sistema (perda de foco de audio)"
+                    )
+                    _state.update { it.copy(playing = false) }
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -380,6 +405,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             override fun onPlayerError(error: PlaybackException) {
                 if (p === activePlayer) {
                     playWatchdog?.cancel()
+                    playRequested = false
                     _state.update {
                         it.copy(
                             busy = false,
@@ -393,6 +419,25 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         return p
     }
 
+    /**
+     * Só mexe no audio focus quando o estado realmente muda. Reaplicar
+     * `setAudioAttributes(_, true)` a cada troca de faixa reabria o pedido de
+     * foco e, em aparelhos mais agressivos, pausava o som sozinho.
+     */
+    private var focusA = false
+    private var focusB = false
+
+    private fun setFocus(p: ExoPlayer, enabled: Boolean) {
+        if (p === playerA) {
+            if (focusA == enabled) return
+            focusA = enabled
+        } else {
+            if (focusB == enabled) return
+            focusB = enabled
+        }
+        p.setAudioAttributes(audioAttributes, enabled)
+    }
+
     private var searchJob: Job? = null
     private var sharedPreviewGeneration = 0
     private var searchContinuation: String? = null
@@ -402,6 +447,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     private var eventTrack: Track? = null
     private var eventSource: String = "unknown"
     private var preloadJob: Job? = null
+    private var prefetchUrlJob: Job? = null
     private var playWatchdog: Job? = null
     private var preloading = false
     private var preloadedTrack: Track? = null
@@ -543,10 +589,16 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         PlaybackBridge.onToggle = { togglePlay() }
         PlaybackBridge.onPlay = {
             PlaybackService.ensureStarted(getApplication())
+            playRequested = true
+            setFocus(player, true)
             if (!player.isPlaying) player.play()
         }
         PlaybackBridge.onPause = {
+            // Sem zerar playRequested o player voltaria a tocar sozinho na
+            // proxima troca que reaplica playWhenReady.
+            playRequested = false
             if (player.isPlaying) player.pause()
+            _state.update { it.copy(playing = false) }
         }
         PlaybackBridge.onNext = { next() }
         PlaybackBridge.onPrevious = { previous() }
@@ -706,14 +758,22 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Se o ExoPlayer nao chegar em READY, libera a UI e tenta a proxima faixa. */
-    private fun armPlayWatchdog(trackId: String) {
+    /** Se o ExoPlayer nao chegar em READY, da mais tempo e por fim pula a faixa. */
+    private fun armPlayWatchdog(trackId: String, extensions: Int = 0) {
         playWatchdog?.cancel()
         playWatchdog = viewModelScope.launch {
-            delay(15_000)
+            delay(20_000)
             if (_state.value.track?.id != trackId) return@launch
-            if (activePlayer.playbackState == Player.STATE_READY) return@launch
-            if (activePlayer.playbackState == Player.STATE_ENDED) return@launch
+            if (!playRequested) return@launch
+            val state = activePlayer.playbackState
+            if (state == Player.STATE_READY || state == Player.STATE_ENDED) return@launch
+            // Ainda enchendo o buffer nao e falha: em rede lenta o padrao antigo
+            // pausava e pulava a musica, o que parecia "pausou sozinha".
+            if (state == Player.STATE_BUFFERING && extensions < 2) {
+                com.openfy.core.Log.write("player: watchdog aguardando buffer de $trackId")
+                armPlayWatchdog(trackId, extensions + 1)
+                return@launch
+            }
             _state.update {
                 it.copy(
                     busy = false,
@@ -747,7 +807,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             if (local != null) {
                 activePlayer.stop()
                 activePlayer.clearMediaItems()
-                activePlayer.setAudioAttributes(audioAttributes, false)
+                setFocus(activePlayer, false)
                 activePlayer.setMediaSource(mediaSourceLocal(track, local))
                 activePlayer.prepare()
                 activePlayer.seekTo(position)
@@ -774,7 +834,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             }
             activePlayer.stop()
             activePlayer.clearMediaItems()
-            activePlayer.setAudioAttributes(audioAttributes, false)
+            setFocus(activePlayer, false)
             activePlayer.setMediaSource(mediaSource(track, media))
             activePlayer.prepare()
             activePlayer.seekTo(position)
@@ -4663,8 +4723,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 // Arquivo do aparelho: toca direto do content:// do MediaStore.
                 standbyPlayer.stop()
                 standbyPlayer.clearMediaItems()
-                standbyPlayer.setAudioAttributes(audioAttributes, false)
-                activePlayer.setAudioAttributes(audioAttributes, true)
+                setFocus(standbyPlayer, false)
+                setFocus(activePlayer, true)
                 activePlayer.volume = 1f
                 activePlayer.setMediaSource(mediaSourceUri(track, LocalMusic.uriFor(track.id)))
                 activePlayer.prepare()
@@ -4672,6 +4732,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 activePlayer.playWhenReady = playRequested
                 _state.update { it.copy(busy = false) }
                 rememberRecent(track)
+                schedulePrefetch(queueToUse, index)
                 return@launch
             }
             val local = withContext(Dispatchers.IO) { downloadStore.fileFor(track.id) }
@@ -4679,8 +4740,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 // Faixa baixada: toca direto do aparelho, sem rede.
                 standbyPlayer.stop()
                 standbyPlayer.clearMediaItems()
-                standbyPlayer.setAudioAttributes(audioAttributes, false)
-                activePlayer.setAudioAttributes(audioAttributes, true)
+                setFocus(standbyPlayer, false)
+                setFocus(activePlayer, true)
                 activePlayer.volume = 1f
                 activePlayer.setMediaSource(mediaSourceLocal(track, local))
                 activePlayer.prepare()
@@ -4688,6 +4749,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 activePlayer.playWhenReady = playRequested
                 _state.update { it.copy(busy = false) }
                 rememberRecent(track)
+                schedulePrefetch(queueToUse, index)
                 return@launch
             }
             val media = withContext(Dispatchers.IO) { youtube.media(track.id) } as? Media.Remote
@@ -4717,8 +4779,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             }
             standbyPlayer.stop()
             standbyPlayer.clearMediaItems()
-            standbyPlayer.setAudioAttributes(audioAttributes, false)
-            activePlayer.setAudioAttributes(audioAttributes, true)
+            setFocus(standbyPlayer, false)
+            setFocus(activePlayer, true)
             activePlayer.volume = 1f
             activePlayer.setMediaSource(mediaSource(track, media))
             activePlayer.prepare()
@@ -4726,6 +4788,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             activePlayer.playWhenReady = playRequested
             _state.update { it.copy(busy = false) }
             rememberRecent(track)
+            schedulePrefetch(queueToUse, index)
         }
     }
 
@@ -4820,6 +4883,38 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Aquece a URL das faixas vizinhas em segundo plano. O YouTube guarda a URL
+     * por 1h; assim o proximo next/previous encontra tudo pronto em vez de
+     * gastar 1-3s extraindo antes de trocar a fonte.
+     */
+    private fun schedulePrefetch(queue: List<Track>, index: Int) {
+        prefetchUrlJob?.cancel()
+        val currentId = queue.getOrNull(index)?.id ?: return
+        val next = queue.getOrNull(index + 1)
+        val previous = queue.getOrNull(index - 1)
+        if (next == null && previous == null) return
+        prefetchUrlJob = viewModelScope.launch {
+            // Deixa a faixa atual terminar de preparar antes de disputar o
+            // extrator (que e serializado por um mutex global).
+            delay(2_000)
+            if (_state.value.track?.id != currentId) return@launch
+            next?.let { warmStream(it) }
+            delay(2_000)
+            if (_state.value.track?.id != currentId) return@launch
+            previous?.let { warmStream(it) }
+        }
+    }
+
+    private suspend fun warmStream(track: Track) {
+        if (LocalMusic.isLocal(track.id)) return
+        withContext(Dispatchers.IO) {
+            if (downloadStore.fileFor(track.id) != null) return@withContext
+            runCatching { youtube.media(track.id) }
+            Unit
+        }
+    }
+
     private fun maybePreloadNext() {
         if (crossfadeSeconds <= 0 || preloading || preloadedTrack != null || crossfading) return
         val s = _state.value
@@ -4863,7 +4958,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val standby = standbyPlayer
                 standby.stop()
-                standby.setAudioAttributes(audioAttributes, false)
+                setFocus(standby, false)
                 standby.volume = 0f
                 equalizer.setBassCut(standby, if (djMode) -12 else 0)
                 standby.setMediaSource(source)
@@ -4881,8 +4976,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startCrossfade() {
-        if (crossfadeSeconds <= 0) return
+    private fun startCrossfade(manual: Boolean = false) {
+        if (crossfadeSeconds <= 0 && !manual) return
         val nextTrack = preloadedTrack ?: return
         val nextIndex = preloadedIndex
         if (nextIndex !in _state.value.queue.indices) return
@@ -4895,37 +4990,47 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         // Recalcula com o que houver em cache: se a grade da proxima terminou
         // de ser analisada depois do preparo, o N2 entra valendo agora.
         val plan = planFor(nextTrack, state, oldDuration, oldPosition)
-        val previous = djPlan
-        if (previous == null ||
-            abs(previous.entrySeconds - plan.entrySeconds) > 0.01 ||
-            abs(previous.speed - plan.speed) > 0.001
-        ) {
-            new.seekTo((plan.entrySeconds * 1000).toLong().coerceAtLeast(0L))
-            new.playbackParameters = PlaybackParameters(plan.speed.toFloat())
+        if (manual) {
+            // Pulo manual: a faixa entra do inicio, em tempo normal e com fade
+            // curto. O standby ja esta bufferizado, entao troca quase na hora.
+            new.seekTo(0)
+            new.playbackParameters = PlaybackParameters(1f)
+        } else {
+            val previous = djPlan
+            if (previous == null ||
+                abs(previous.entrySeconds - plan.entrySeconds) > 0.01 ||
+                abs(previous.speed - plan.speed) > 0.001
+            ) {
+                new.seekTo((plan.entrySeconds * 1000).toLong().coerceAtLeast(0L))
+                new.playbackParameters = PlaybackParameters(plan.speed.toFloat())
+            }
         }
         djPlan = plan
-        val fadeSeconds = minOf(plan.fadeSeconds, remainingSec.coerceAtLeast(1.0))
-            .coerceAtLeast(1.0)
+        val fadeSeconds = if (manual) {
+            MANUAL_FADE_SECONDS
+        } else {
+            minOf(plan.fadeSeconds, remainingSec.coerceAtLeast(1.0)).coerceAtLeast(1.0)
+        }
         val oldGain = plan.oldGain
         finishEvent(
             completed = false,
-            skipped = false,
+            skipped = manual,
             playedOverride = oldPosition,
         )
         crossfading = true
         crossfadeOld = old
         activePlayer = new
-        old.setAudioAttributes(audioAttributes, false)
+        setFocus(old, false)
         // Bass swap: a que sai perde os graves enquanto a que entra ainda esta
         // cortada; na metade do fade os graves da nova assumem.
-        equalizer.setBassCut(old, if (djMode) -8 else 0)
+        equalizer.setBassCut(old, if (djMode && !manual) -8 else 0)
         com.openfy.core.Log.write(
-            "player: crossfade ${nextTrack.id} (${fadeSeconds.toInt()}s, " +
-                "${plan.reason}, ganho=${String.format("%.2f", oldGain)})"
+            "player: crossfade ${nextTrack.id} (${String.format("%.2f", fadeSeconds)}s, " +
+                "${if (manual) "pulo manual" else plan.reason}, ganho=${String.format("%.2f", oldGain)})"
         )
         eventStartedAt = System.currentTimeMillis()
         eventTrack = nextTrack
-        new.setAudioAttributes(audioAttributes, true)
+        setFocus(new, true)
         new.volume = 0f
         new.playWhenReady = true
         _state.update {
@@ -4940,6 +5045,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
         rememberRecent(nextTrack)
         warmGrids()
+        schedulePrefetch(_state.value.queue, nextIndex)
         preloadedTrack = null
         preloadedIndex = -1
         crossfadePrepared = false
@@ -4949,6 +5055,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         crossfadeJob?.cancel()
         crossfadeJob = viewModelScope.launch {
             val steps = (fadeSeconds * 10).coerceAtLeast(8.0).toInt()
+            val stepDelay = ((fadeSeconds * 1000) / steps).toLong().coerceIn(20L, 100L)
             for (i in 0..steps) {
                 if (!crossfading) return@launch
                 val fraction = i.toDouble() / steps
@@ -4965,7 +5072,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 val loudness = 1.0 + (oldGain - 1.0) * DjMixer.smoothstep(fraction / 0.12)
                 old.volume = (loudness * cos(angle)).toFloat()
                 new.volume = sin(angle).toFloat()
-                delay(100)
+                delay(stepDelay)
             }
             if (!crossfading) return@launch
             old.stop()
@@ -4979,7 +5086,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             com.openfy.core.Log.write("player: crossfade concluido")
             // O tempo casado vale durante o mix; depois volta ao normal devagar
             // para a faixa nao continuar acelerada ate o fim.
-            if (plan.beatmatched && abs(plan.speed - 1.0) > 0.002) {
+            if (!manual && plan.beatmatched && abs(plan.speed - 1.0) > 0.002) {
                 val speed = plan.speed
                 crossfadeJob = viewModelScope.launch {
                     val glideSteps = 24
@@ -5015,13 +5122,13 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             crossfading = false
         }
         if (::activePlayer.isInitialized) {
-            activePlayer.setAudioAttributes(audioAttributes, true)
+            setFocus(activePlayer, true)
             activePlayer.volume = 1f
             activePlayer.playbackParameters = PlaybackParameters(1f)
             equalizer.setBassCut(activePlayer, 0)
             standbyPlayer.stop()
             standbyPlayer.clearMediaItems()
-            standbyPlayer.setAudioAttributes(audioAttributes, false)
+            setFocus(standbyPlayer, false)
             standbyPlayer.playbackParameters = PlaybackParameters(1f)
             equalizer.setBassCut(standbyPlayer, 0)
         }
@@ -5050,6 +5157,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     startAtMs = current.positionMs,
                 )
             } else {
+                // Sessao restaurada/parada nao tem foco de audio ate tocar de novo.
+                setFocus(player, true)
                 player.play()
                 _state.update { it.copy(playing = true) }
             }
@@ -5058,9 +5167,20 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun next() {
-        cancelCrossfade()
         val current = _state.value
         val next = current.queueIndex + 1
+        val prepared = preloadedTrack
+        // Se a proxima ja esta carregada e bufferizada (preload do crossfade),
+        // emenda nela em ~0,3s em vez de descartar e extrair tudo de novo.
+        if (next in current.queue.indices && playRequested &&
+            crossfadePrepared && crossfadeReady &&
+            preloadedIndex == next && prepared?.id == current.queue[next].id && !crossfading
+        ) {
+            com.openfy.core.Log.write("player: next emendando faixa ja preparada (${prepared.id})")
+            startCrossfade(manual = true)
+            return
+        }
+        cancelCrossfade()
         if (next !in current.queue.indices) {
             finishEvent(completed = true, skipped = false)
             if (current.repeatMode == RepeatMode.ALL && current.queue.isNotEmpty()) {
@@ -5080,6 +5200,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             player.pause()
+            playRequested = false
             _state.update { it.copy(playing = false) }
             return
         }
@@ -5478,6 +5599,18 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
         /** Estimativa ~128 kbps para checar o limite antes de começar o download. */
         const val ESTIMATED_AUDIO_BYTES_PER_SECOND = 16_000L
+
+        /**
+         * Buffer curto para musica: o padrao do ExoPlayer (2500/5000ms) fazia
+         * cada troca de faixa esperar segundos antes do som sair.
+         */
+        const val FAST_MIN_BUFFER_MS = 15_000
+        const val FAST_MAX_BUFFER_MS = 50_000
+        const val FAST_BUFFER_FOR_PLAYBACK_MS = 800
+        const val FAST_BUFFER_AFTER_REBUFFER_MS = 1_500
+
+        /** Fade curto quando o usuario pula e a proxima ja esta preparada. */
+        const val MANUAL_FADE_SECONDS = 0.35
     }
 }
 

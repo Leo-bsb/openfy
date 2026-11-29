@@ -63,6 +63,8 @@ class Player(
     private var eqApplyJob: Job? = null
     val crossfadeSeconds = MutableStateFlow(0)
     val crossfading = MutableStateFlow(false)
+    /** true quando o mpv esta sem buffer (rebuffer); nao e pausa do usuario. */
+    val buffering = MutableStateFlow(false)
 
     /** Modo DJ: beatmatch (N2) + fade inteligente (N1). */
     val djMode = MutableStateFlow(false)
@@ -131,6 +133,14 @@ class Player(
     /** Evita a tela presa em "carregando": recarrega uma vez e desiste com aviso. */
     private var loadWatchdog: Job? = null
 
+    /** Aquecimento da URL da faixa anterior (nao disputa a extracao da atual). */
+    private var prefetchPreviousJob: Job? = null
+
+    /** Religacao do mpv quando o IPC cai no meio de uma faixa. */
+    @Volatile private var shuttingDown = false
+    private var recovering = false
+    private var recoverAttempts = 0
+
     /** Uma segunda chance quando a URL do stream falha logo apos comecar. */
     private var failedTrackId: String? = null
     private var failureRetryJob: Job? = null
@@ -181,6 +191,9 @@ class Player(
                     busy.value = false
                     cancelLoadWatchdog()
                 }
+                // So considera a religacao bem-sucedida quando o audio avancou
+                // de verdade; assim um loop de crash do mpv nao fica infinito.
+                if (event.position > 1.0) recoverAttempts = 0
                 checkCrossfade(event.position)
                 val now = System.currentTimeMillis()
                 if (now - lastPositionSave > 5000) {
@@ -188,7 +201,16 @@ class Player(
                     save()
                 }
             }
+            is Mpv.Event.Buffering -> {
+                buffering.value = event.active
+                if (event.active) {
+                    // Nao e pausa do usuario: o mpv so esta sem buffer. O log
+                    // deixa isso visivel nos relatos de "pausou sozinho".
+                    com.openfy.core.Log.write("player: buffering (cache vazio)")
+                }
+            }
             is Mpv.Event.Started -> {
+                buffering.value = false
                 if (event.duration > 0) {
                     duration.value = event.duration
                     persistDuration(event.duration)
@@ -202,6 +224,7 @@ class Player(
                 }
                 busy.value = false
                 cancelLoadWatchdog()
+                if (error.value != null) error.value = null
             }
             is Mpv.Event.Paused -> {
                 // Eventos do pipe podem chegar depois da troca de faixa (o mpv
@@ -236,11 +259,16 @@ class Player(
                     failedTrackId = track.id
                     error.value = "Conexão instável. Tentando de novo…"
                     failureRetryJob?.cancel()
+                    val resumeAt = position.value.coerceAtLeast(0.0)
                     failureRetryJob = scope.launch {
                         delay(700)
                         if (current.value?.id == track.id) {
-                            com.openfy.core.Log.write("player: repetindo ${track.id} apos falha")
-                            load(track, resetPlay = false)
+                            com.openfy.core.Log.write(
+                                "player: repetindo ${track.id} apos falha em ${resumeAt.toInt()}s"
+                            )
+                            // Retoma no ponto em que a URL caiu; reiniciar do zero
+                            // parecia "a musica voltou/pausou sozinha".
+                            load(track, resetPlay = false, startAt = resumeAt)
                         }
                     }
                     return
@@ -250,9 +278,23 @@ class Player(
             }
             Mpv.Event.Closed -> {
                 cancelCrossfade()
+                busy.value = false
+                buffering.value = false
+                if (shuttingDown) {
+                    finishActive(completed = false, skipped = true)
+                    playing.value = false
+                    return
+                }
+                val track = current.value
+                if (recovering) return
+                // O processo/Ipc do mpv caiu com musica no ar: religa e retoma
+                // do ponto atual em vez de deixar tudo parado sem aviso.
+                if (track != null && playing.value && recoverAttempts < 2) {
+                    recoverPlayback(track)
+                    return
+                }
                 finishActive(completed = false, skipped = true)
                 playing.value = false
-                busy.value = false
             }
         }
     }
@@ -320,14 +362,36 @@ class Player(
     }
 
     fun next(auto: Boolean = false) {
-        cancelCrossfade()
         val q = queue.value
         if (q.isEmpty()) return
+        val nextIndex = index.value + 1
+        val nextTrack = q.getOrNull(nextIndex)
+        // A proxima faixa ja esta carregada e bufferizada no player standby
+        // (preparo do crossfade). Emendar nela e instantaneo; descartar e
+        // reextrair do zero era o que causava o atraso de ~3s no botao.
+        if (nextTrack != null && crossfadePrepared && crossfadeReady &&
+            crossfadePreparedIndex == nextIndex && crossfadePreparedTrack?.id == nextTrack.id
+        ) {
+            val total = duration.value
+            val remaining = (total - position.value).coerceAtLeast(0.0)
+            val plan = crossfadePlan ?: mixPlanFor(nextTrack, total, remaining)
+            com.openfy.core.Log.write("player: next emendando faixa ja preparada (${nextTrack.id})")
+            startCrossfade(
+                nextIndex = nextIndex,
+                nextTrack = nextTrack,
+                remaining = remaining,
+                plan = plan,
+                fadeOverride = if (auto) null else MANUAL_FADE_SECONDS,
+                seekToStart = !auto,
+                skipped = !auto,
+            )
+            return
+        }
+        cancelCrossfade()
         finishActive(
             completed = duration.value > 0 && position.value >= duration.value * 0.9,
             skipped = duration.value <= 0 || position.value < duration.value * 0.9,
         )
-        val nextIndex = index.value + 1
         if (nextIndex > q.lastIndex) {
             if (radioActive.value && repeat.value == RepeatMode.OFF) {
                 requestRadioAdvance()
@@ -343,7 +407,7 @@ class Player(
             return
         }
         index.value = nextIndex
-        load(q[nextIndex])
+        load(nextTrack ?: q[nextIndex])
         save()
     }
 
@@ -715,7 +779,7 @@ class Player(
         }
     }
 
-    private fun load(track: Track, resetPlay: Boolean = true) {
+    private fun load(track: Track, resetPlay: Boolean = true, startAt: Double = 0.0) {
         failureRetryJob?.cancel()
         if (track.id != failedTrackId) failedTrackId = null
         com.openfy.core.Log.write(
@@ -727,6 +791,8 @@ class Player(
         pendingPause = false
         error.value = null
         busy.value = true
+        buffering.value = false
+        recoverAttempts = 0
         if (resetPlay) {
             position.value = 0.0
             duration.value = track.durationSec.toDouble()
@@ -735,15 +801,64 @@ class Player(
         ignorePauseUntil = System.currentTimeMillis() + 1_500
         active.start()
         active.volume(volume.value)
+        // Se o processo do mpv foi reiniciado a cadeia de filtros se perdeu; o
+        // setAudioFilters ignora quando a cadeia e a mesma, entao isto e barato.
+        applyEq()
         // Sem isso, escolher uma faixa enquanto o player estava pausado
         // carregava o audio mas o mpv continuava com pause=true.
         active.pause(false)
-        active.load(stream.urlFor(track.id))
+        active.load(stream.urlFor(track.id), startAt = startAt)
         armLoadWatchdog(track, retry = true)
         startActiveEvent(track)
         warmGrids()
         maybeLoadMoreRadio()
+        prefetchAround()
         save()
+    }
+
+    /**
+     * Aquece a URL da proxima faixa assim que a atual comeca. E o que tira o
+     * silencio de 1-3s no botao de avancar: o GET do mpv encontra tudo em cache.
+     */
+    private fun prefetchAround() {
+        val q = queue.value
+        val cur = index.value
+        if (cur < 0) return
+        q.getOrNull(cur + 1)?.let { stream.prefetch(it.id) }
+        prefetchPreviousJob?.cancel()
+        val previous = q.getOrNull(cur - 1) ?: return
+        val currentId = current.value?.id
+        // A anterior e aquecida depois: nao disputa a extracao com a atual.
+        prefetchPreviousJob = scope.launch {
+            delay(2_500)
+            if (current.value?.id == currentId) stream.prefetch(previous.id)
+        }
+    }
+
+    /** O IPC do mpv caiu no meio de uma faixa: religa e retoma do ponto atual. */
+    private fun recoverPlayback(track: Track) {
+        recoverAttempts++
+        recovering = true
+        val resumeAt = position.value.coerceAtLeast(0.0)
+        com.openfy.core.Log.write(
+            "player: mpv caiu; retomando ${track.id} em ${resumeAt.toInt()}s " +
+                "(tentativa $recoverAttempts)"
+        )
+        error.value = "Reconectando o áudio…"
+        scope.launch {
+            delay(600)
+            recovering = false
+            if (shuttingDown || current.value?.id != track.id) return@launch
+            busy.value = true
+            playing.value = true
+            ignorePauseUntil = System.currentTimeMillis() + 1_500
+            active.start()
+            active.volume(volume.value)
+            applyEq()
+            active.pause(false)
+            active.load(stream.urlFor(track.id), startAt = resumeAt)
+            armLoadWatchdog(track, retry = false)
+        }
     }
 
     /**
@@ -766,7 +881,7 @@ class Player(
                 if (current.value?.id != track.id) return@launch
                 active.start()
                 active.volume(volume.value)
-                active.load(stream.urlFor(track.id))
+                active.load(stream.urlFor(track.id), startAt = position.value.coerceAtLeast(0.0))
                 armLoadWatchdog(track, retry = false)
             } else {
                 com.openfy.core.Log.write("player: watchdog desistiu de ${track.id}")
@@ -1333,8 +1448,11 @@ class Player(
         nextTrack: Track,
         remaining: Double,
         plan: MixPlan,
+        fadeOverride: Double? = null,
+        seekToStart: Boolean = false,
+        skipped: Boolean = false,
     ) {
-        val fade = minOf(plan.fadeSeconds, remaining).coerceAtLeast(0.5)
+        val fade = (fadeOverride ?: minOf(plan.fadeSeconds, remaining)).coerceAtLeast(0.2)
         val old = active
         val new = standby()
         crossfadeOld = old
@@ -1350,7 +1468,7 @@ class Player(
         val oldPlayedMs = ((oldDuration - remaining).coerceAtLeast(0.0) * 1000).toLong()
         finishActive(
             completed = oldDuration > 0 && oldPlayedMs >= oldDuration * 900,
-            skipped = false,
+            skipped = skipped,
             playedOverrideMs = oldPlayedMs,
         )
         index.value = nextIndex
@@ -1362,6 +1480,12 @@ class Player(
         pendingPause = false
         ignorePauseUntil = System.currentTimeMillis() + 1_000
         if (crossfadeDuration > 1) persistDuration(crossfadeDuration)
+        // Skip manual: a faixa entra desde o inicio (o standby estava no ponto
+        // de entrada do mix) e em tempo normal.
+        if (seekToStart) {
+            new.seekSeconds(0.0)
+            new.setSpeed(1.0)
+        }
         // Bass swap: a partir daqui os graves trocam em rampa suave (ver loop).
         new.pause(false)
         val target = volume.value
@@ -1370,9 +1494,11 @@ class Player(
         startActiveEvent(nextTrack)
         save()
         maybeLoadMoreRadio()
+        prefetchAround()
         crossfadeJob?.cancel()
         crossfadeJob = scope.launch {
             val steps = (fade * 10).toInt().coerceAtLeast(8)
+            val stepMs = ((fade * 1000) / steps).toLong().coerceIn(20L, 100L)
             for (i in 0..steps) {
                 if (!crossfadeActive) return@launch
                 val fraction = i.toDouble() / steps
@@ -1391,7 +1517,7 @@ class Player(
                 val loudness = 1.0 + (oldGain - 1.0) * DjMixer.smoothstep(fraction / 0.12)
                 old.volume((target * loudness * cos(angle)).roundToInt().coerceIn(0, 130))
                 new.volume((target * newGain * sin(angle)).roundToInt().coerceIn(0, 130))
-                delay(100)
+                delay(stepMs)
             }
             if (!crossfadeActive) return@launch
             old.stop()
@@ -1505,6 +1631,9 @@ class Player(
     }
 
     fun shutdown() {
+        shuttingDown = true
+        prefetchPreviousJob?.cancel()
+        failureRetryJob?.cancel()
         finishActive(completed = false, skipped = true)
         // Espera o evento final chegar ao SQLite antes de o Main cancelar o
         // escopo/fechar o banco; sem isso a ultima escuta nao entrava no recap.
@@ -1559,5 +1688,7 @@ class Player(
         private const val RADIO_PAGE = 20
         private const val RADIO_MAX_QUEUE = 400
         private const val LOAD_TIMEOUT_MS = 14_000L
+        /** Fade curto ao pular de faixa com a proxima ja preparada. */
+        private const val MANUAL_FADE_SECONDS = 0.4
     }
 }
