@@ -1,7 +1,7 @@
 {
-  "version": "0.11.7",
-  "url": "https://leo-bsb.github.io/openfy/downloads/Openfy-Android-0.11.7.apk",
-  "size": 18711236,
-  "sha256": "2480331f1ea96b7d6a09e1084d47afa3db0f366bcfc8e0845c0c196b7fa063ce",
-  "notes": "Extrator InnerTubeX v0.13.2 e fallback progressivo: corrige o Não foi possível extrair o áudio em faixas não baixadas."
+  "version": "0.11.8",
+  "url": "https://leo-bsb.github.io/openfy/downloads/Openfy-Android-0.11.8.apk",
+  "size": 18810355,
+  "sha256": "1f7e686f3d60a8185b027ed0cd80e056675c100d2b719668d45208593a2f7d03",
+  "notes": "Correção do player no Android: a extração agora usa OkHttp e faixas não baixadas voltam a tocar. Mantém o InnerTubeX v0.13.2 e o fallback progressivo."
 }
