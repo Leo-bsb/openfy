@@ -821,7 +821,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
-            val media = withContext(Dispatchers.IO) { youtube.media(track.id) } as? Media.Remote
+            val media = withContext(Dispatchers.IO) { youtube.media(track.id, allowProgressive = true) } as? Media.Remote
             if (_state.value.track?.id != track.id || _state.value.session == null) return@launch
             if (media == null) {
                 val offlineNotice = if (!isOnline()) {
@@ -4752,7 +4752,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 schedulePrefetch(queueToUse, index)
                 return@launch
             }
-            val media = withContext(Dispatchers.IO) { youtube.media(track.id) } as? Media.Remote
+            val media = withContext(Dispatchers.IO) { youtube.media(track.id, allowProgressive = true) } as? Media.Remote
             if (_state.value.track?.id != track.id) return@launch
             if (media == null) {
                 // Nada foi preparado: silencia o player anterior para não ficar
@@ -4910,7 +4910,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         if (LocalMusic.isLocal(track.id)) return
         withContext(Dispatchers.IO) {
             if (downloadStore.fileFor(track.id) != null) return@withContext
-            runCatching { youtube.media(track.id) }
+            runCatching { youtube.media(track.id, allowProgressive = true) }
             Unit
         }
     }
@@ -4943,7 +4943,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     if (local != null) {
                         return@withContext mediaSourceLocal(track, local)
                     }
-                    val media = youtube.media(track.id) as? Media.Remote
+                    val media = youtube.media(track.id, allowProgressive = true) as? Media.Remote
                         ?: return@withContext null
                     mediaSource(track, media)
                 } ?: return@launch

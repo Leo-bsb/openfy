@@ -914,8 +914,11 @@ class YouTubeEngine {
      * A URL expira, mas quem consome e sempre o servidor local, que reextrai quando
      * preciso — por isso o cache curto aqui e so economia de quota.
      */
-    fun media(videoId: String): Media? {
-        streamCache[videoId]?.takeIf {
+    fun media(videoId: String, allowProgressive: Boolean = false): Media? {
+        // Playback aceita o fallback progressivo (video+audio); download nao,
+        // para nao salvar um MP4 pesado no lugar de uma faixa de audio.
+        val cacheKey = streamKey(videoId, allowProgressive)
+        streamCache[cacheKey]?.takeIf {
             System.currentTimeMillis() - it.at < STREAM_TTL_MS
         }?.let { cached ->
             val url = cached.stream.audioUrl
@@ -929,7 +932,7 @@ class YouTubeEngine {
                     extractMutex.withLock {
                         // Player e download podem pedir a mesma faixa juntos.
                         // Recheca o cache depois do mutex para nao extrair de novo.
-                        val fresh = streamCache[videoId]
+                        val fresh = streamCache[cacheKey]
                         if (fresh != null &&
                             System.currentTimeMillis() - fresh.at < STREAM_TTL_MS &&
                             fresh.stream.audioUrl.isNotBlank()
@@ -942,6 +945,7 @@ class YouTubeEngine {
                                 allowHls = false,
                                 allowSabr = false,
                                 allowBoundedRange = true,
+                                allowProgressive = allowProgressive,
                             ),
                             emptySet(),
                             quality,
@@ -964,14 +968,21 @@ class YouTubeEngine {
             com.openfy.core.Log.write("yt: extracao sem audio $videoId em ${elapsed}ms")
             return null
         }
-        com.openfy.core.Log.write("yt: extracao ok $videoId em ${elapsed}ms (${URI(url).host})")
-        streamCache[videoId] = CachedStream(stream, System.currentTimeMillis())
+        com.openfy.core.Log.write(
+            "yt: extracao ok $videoId em ${elapsed}ms " +
+                "(${stream.clientName}, itag=${stream.itag}, ${URI(url).host})"
+        )
+        streamCache[cacheKey] = CachedStream(stream, System.currentTimeMillis())
         return Media.Remote(url, stream.headers)
     }
 
     fun forgetStream(videoId: String) {
-        streamCache.remove(videoId)
+        streamCache.remove(streamKey(videoId, allowProgressive = false))
+        streamCache.remove(streamKey(videoId, allowProgressive = true))
     }
+
+    private fun streamKey(videoId: String, allowProgressive: Boolean): String =
+        if (allowProgressive) "$videoId:p" else videoId
 
     // ------------------------------------------------------------------ json helpers
     private fun parseRoot(text: String): JsonObject? {

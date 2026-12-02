@@ -10,7 +10,7 @@ plugins {
 }
 
 group = "com.openfy"
-version = "0.7.5"
+version = "0.7.6"
 
 // Configuração local (fora do Git): vira um recurso no jar para o OAuth do Spotify.
 val localConfig = Properties().apply {
@@ -57,7 +57,7 @@ dependencies {
     implementation(compose.materialIconsExtended)
 
     // motor de extração: mesmo artefato usado pelo Metrolist, target JVM desktop
-    implementation("com.github.MetrolistGroup.innertubex:innertubex-desktop:v0.11.0")
+    implementation("com.github.MetrolistGroup.innertubex:innertubex-desktop:v0.13.2")
     implementation("io.ktor:ktor-client-okhttp:3.6.0")
     implementation("io.ktor:ktor-client-content-negotiation:3.6.0")
     implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.0")
@@ -162,7 +162,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Openfy"
-            packageVersion = "0.7.5"
+            packageVersion = "0.7.6"
             description = "Tocador pessoal de musica"
             vendor = "openfy"
             modules("java.sql", "java.naming", "jdk.unsupported", "java.net.http", "java.management", "jdk.httpserver")

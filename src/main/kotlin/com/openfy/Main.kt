@@ -99,7 +99,7 @@ fun main() {
         db.downloadPath(id)?.let { path ->
             val local = Path.of(path)
             if (Files.isRegularFile(local)) Media.Local(local) else null
-        } ?: youtube.media(id)
+        } ?: youtube.media(id, allowProgressive = true)
     }
     stream.start()
     Log.write("servidor de stream na porta ${stream.port}")
