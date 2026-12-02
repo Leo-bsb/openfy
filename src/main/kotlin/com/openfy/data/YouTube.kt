@@ -11,6 +11,7 @@ import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.ExtractedStream
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
 import com.metrolist.innertubex.extraction.PoTokenResult
+import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
@@ -72,8 +73,13 @@ class YouTubeEngine {
     }.also { com.openfy.core.Log.write("yt: http pronto") }
 
     private val logger = InnerTubeLogger { event: InnerTubeLogEvent ->
-        if (event.level == com.metrolist.innertubex.InnerTubeLogLevel.ERROR) {
-            com.openfy.core.Log.write("[innertube] ${event.message}")
+        if (event.level != com.metrolist.innertubex.InnerTubeLogLevel.DEBUG) {
+            val details = event.details.entries
+                .joinToString(",") { (key, value) -> "$key=${redact(value)}" }
+            com.openfy.core.Log.write(
+                "[innertube:${event.level}] ${event.tag}: ${redact(event.message)}" +
+                    (if (details.isBlank()) "" else " {$details}")
+            )
         }
     }
 
@@ -956,11 +962,19 @@ class YouTubeEngine {
                     }
                 }
             }
-        }.onFailure {
+        }.onFailure { error ->
             val elapsed = (System.nanoTime() - started) / 1_000_000
+            val resolve = error as? StreamResolveException
+            val attempts = resolve?.diagnostics?.attempts
+                ?.joinToString("; ") { "${it.clientName}/${it.profileId}: ${it.outcome}" }
+                .orEmpty()
+            val cause = error.cause
             com.openfy.core.Log.write(
                 "yt: extracao falhou $videoId em ${elapsed}ms: " +
-                    "${it::class.simpleName}: ${it.message}"
+                    "${error::class.simpleName}: ${redact(error.message.orEmpty())}" +
+                    (resolve?.let { " reason=${it.reason}" }.orEmpty()) +
+                    (cause?.let { " cause=${it::class.simpleName}: ${redact(it.message.orEmpty())}" }.orEmpty()) +
+                    (if (attempts.isBlank()) "" else " attempts=[$attempts]")
             )
         }.getOrNull() ?: return null
 
@@ -1090,6 +1104,10 @@ class YouTubeEngine {
         url.startsWith("//") -> "https:$url"
         else -> url
     }
+
+    /** Logs do extrator nunca devem carregar URLs assinadas. */
+    private fun redact(value: String): String =
+        value.replace(Regex("https?://\\S+"), "<url>")
 
     private fun toSeconds(value: String): Int {
         val parts = value.split(":")

@@ -62,7 +62,7 @@ adb install app\build\outputs\apk\release\app-release.apk
 
 - AGP 9.3.1 / Gradle 9.6.1 / Kotlin 2.4.20.
 - `compileSdk 37`, `targetSdk 37`, `minSdk 26`.
-- InnerTubeX Android `v0.13.2` + Media3 `1.8.0`.
+- InnerTubeX Android `v0.13.2` + Media3 `1.8.0`; extração usa OkHttp (CIO fica no cliente do Supabase).
 - O cliente HTTP de conta/sync usa Ktor CIO.
 - As chaves do Supabase entram via `BuildConfig` gerado do `local.properties` da raiz e **não** são versionadas.
 - A sessão ainda usa SharedPreferences privadas; antes de distribuir publicamente, migrar para armazenamento criptografado.
