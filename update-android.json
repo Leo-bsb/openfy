@@ -1,7 +1,7 @@
 {
-  "version": "0.11.6",
-  "url": "https://leo-bsb.github.io/openfy/downloads/Openfy-Android-0.11.6.apk",
-  "size": 18629316,
-  "sha256": "292040fc0ed4f21102b037a6e88e57f3c092d17064b7ca6a7a86e76962e75f33",
-  "notes": "Troca de faixa quase instantanea (URL pre-carregada e buffer curto), Back nao para mais a musica e pausas por foco de audio/buffer foram corrigidas."
+  "version": "0.11.7",
+  "url": "https://leo-bsb.github.io/openfy/downloads/Openfy-Android-0.11.7.apk",
+  "size": 18711236,
+  "sha256": "2480331f1ea96b7d6a09e1084d47afa3db0f366bcfc8e0845c0c196b7fa063ce",
+  "notes": "Extrator InnerTubeX v0.13.2 e fallback progressivo: corrige o Não foi possível extrair o áudio em faixas não baixadas."
 }
